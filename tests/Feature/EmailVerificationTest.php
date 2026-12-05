@@ -8,14 +8,66 @@ use Illuminate\Auth\Events\Verified;
 use Illuminate\Auth\Notifications\VerifyEmail;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\URL;
+use Mockery;
 use PHPUnit\Framework\Attributes\Test;
+use Symfony\Component\Mailer\Exception\TransportException;
+use Symfony\Component\Mailer\Transport\TransportInterface;
+use Symfony\Component\Mime\Email;
 use Tests\TestCase;
 
 class EmailVerificationTest extends TestCase
 {
     use RefreshDatabase;
+
+    /**
+     * 確認驗證信經過郵件整合流程後，內容及實際簽名連結仍可使用。
+     */
+    #[Test]
+    public function it_should_deliver_a_working_verification_link_when_registration_succeeds(): void
+    {
+        config(['mail.default' => 'array']);
+        $this->mock(RecaptchaService::class)->shouldReceive('verify')->andReturnTrue();
+        $this->postJson('/register', [
+            'name' => '會員', 'email' => 'member@example.test',
+            'password' => 'password123', 'password_confirmation' => 'password123',
+            'recaptcha_token' => 'test-token',
+        ])->assertSuccessful()->assertJsonPath('data.email_verified_at', null);
+
+        $message = Mail::mailer('array')->getSymfonyTransport()->messages()->sole()->getOriginalMessage();
+        $this->assertInstanceOf(Email::class, $message);
+        $this->assertSame('member@example.test', $message->getTo()[0]->getAddress());
+        $this->assertSame('驗證您的電子郵件', $message->getSubject());
+        $this->assertStringContainsString('請使用註冊的帳號登入', $message->getTextBody());
+        $this->assertSame(1, preg_match('~href="([^" ]*/email/verify/[^" ]+)"~', $message->getHtmlBody(), $matches));
+        $url = html_entity_decode($matches[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $this->assertSame('https', parse_url($url, PHP_URL_SCHEME));
+        $this->get($url)->assertRedirect('/verify-email?verified=1');
+        $this->assertTrue(User::firstOrFail()->hasVerifiedEmail());
+    }
+
+    /**
+     * 確認重寄時的傳輸例外會回報失敗，且不會改變帳號驗證狀態。
+     */
+    #[Test]
+    public function it_should_report_unavailable_when_verification_resend_transport_fails(): void
+    {
+        config(['mail.default' => 'array']);
+        $transport = Mockery::mock(TransportInterface::class);
+        $transport->shouldReceive('send')->once()->andThrow(new TransportException('Mail unavailable'));
+        Mail::mailer('array')->setSymfonyTransport($transport);
+        $user = User::factory()->unverified()->create();
+
+        $this->actingAs($user)->postJson('/api/email/verification-notification')
+            ->assertStatus(503)
+            ->assertJsonPath('success', false)
+            ->assertJsonPath('message', '目前無法寄信，請稍後重新寄送。')
+            ->assertJsonPath('data', null);
+
+        $this->assertFalse($user->fresh()->hasVerifiedEmail());
+    }
 
     #[Test]
     public function it_should_send_verification_when_registration_succeeds(): void
