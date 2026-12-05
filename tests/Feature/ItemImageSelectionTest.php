@@ -6,6 +6,7 @@ use App\Models\Item;
 use App\Models\ItemImage;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\TestCase;
 
@@ -18,7 +19,10 @@ class ItemImageSelectionTest extends TestCase
     public function it_should_reject_duplicate_images_without_creating_items_when_submitting_a_batch(): void
     {
         $user = User::factory()->create();
-        $image = ItemImage::factory()->create(['user_id' => $user->id]);
+        $image = ItemImage::factory()->create([
+            'user_id' => $user->id,
+            'uuid' => 'abcdefab-cdef-4abc-8def-abcdefabcdef',
+        ]);
 
         $this->actingAs($user)->postJson('/api/items', [
             'name' => '重複圖片測試',
@@ -36,12 +40,14 @@ class ItemImageSelectionTest extends TestCase
 
     /** 更新不得以重複圖片請求改寫欄位或圖片計數。 */
     #[Test]
-    public function it_should_preserve_existing_data_when_update_contains_duplicate_images(): void
+    #[DataProvider('duplicateImageUuids')]
+    public function it_should_preserve_existing_data_when_update_contains_duplicate_images(string $duplicateUuid): void
     {
         $user = User::factory()->create();
         $item = Item::factory()->create(['user_id' => $user->id, 'name' => '原名稱']);
         $image = ItemImage::factory()->create([
             'user_id' => $user->id,
+            'uuid' => 'abcdefab-cdef-4abc-8def-abcdefabcdef',
             'status' => ItemImage::STATUS_USED,
             'usage_count' => 1,
         ]);
@@ -51,13 +57,26 @@ class ItemImageSelectionTest extends TestCase
             'name' => '不應儲存',
             'images' => [
                 ['uuid' => $image->uuid, 'status' => 'original'],
-                ['uuid' => $image->uuid, 'status' => 'new'],
+                ['uuid' => $duplicateUuid, 'status' => 'new'],
             ],
         ])->assertUnprocessable()->assertJsonValidationErrors(['images.0.uuid', 'images.1.uuid']);
 
         $this->assertSame('原名稱', $item->fresh()->name);
         $this->assertSame(1, $item->images()->count());
         $this->assertSame(1, $image->fresh()->usage_count);
+    }
+
+    /**
+     * 提供完全相同與僅大小寫不同的重複圖片識別碼。
+     *
+     * @return array<string, array{string}>
+     */
+    public static function duplicateImageUuids(): array
+    {
+        return [
+            '相同大小寫' => ['abcdefab-cdef-4abc-8def-abcdefabcdef'],
+            '不同大小寫' => ['ABCDEFAB-CDEF-4ABC-8DEF-ABCDEFABCDEF'],
+        ];
     }
 
     /** 他人的圖片不得透過任何更新狀態存取，拒絕前不得改寫物品或計數。 */

@@ -192,6 +192,40 @@ class ItemControllerTest extends TestCase
     }
 
     /**
+     * 確認新增物品時，小數價格通過驗證並完整保存。
+     */
+    #[Test]
+    public function it_should_preserve_decimal_price_when_creating_an_item(): void
+    {
+        $response = $this->actingAs($this->user)->postJson('/api/items', [
+            'name' => '小數價格物品',
+            'price' => '1234.56',
+        ])->assertCreated();
+
+        $item = Item::where('short_id', $response->json('data.item.short_id'))->firstOrFail();
+        $this->assertEquals(1234.56, $item->price);
+        $this->getJson("/api/items/{$item->short_id}")
+            ->assertOk()->assertJsonPath('data.price', fn (mixed $price): bool => (float) $price === 1234.56);
+    }
+
+    /**
+     * 確認編輯物品時，小數價格不會被截斷或轉為整數。
+     */
+    #[Test]
+    public function it_should_preserve_decimal_price_when_updating_an_item(): void
+    {
+        $item = Item::factory()->create(['user_id' => $this->user->id, 'price' => 1000]);
+
+        $this->actingAs($this->user)->putJson("/api/items/{$item->short_id}", [
+            'price' => '2345.67',
+        ])->assertOk();
+
+        $this->assertEquals(2345.67, $item->fresh()->price);
+        $this->getJson("/api/items/{$item->short_id}")
+            ->assertOk()->assertJsonPath('data.price', fn (mixed $price): bool => (float) $price === 2345.67);
+    }
+
+    /**
      * 測試：建立物品 - 價格超過資料庫欄位上限時回傳 422
      */
     #[Test]
